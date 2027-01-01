@@ -169,10 +169,25 @@ static U play(Component *c,U port[][24]) {
     }
     return 0;
 }
+// Renesas VIDEO.REORDER can hold a centre-screen picture until the next
+// input. Leave the map and decoders with an unknown setting alone.
+static bool keepReorder;                                  // decoder thread only
+static bool disableReorder(Component *c,U output) {
+    if(!source.clearImages || keepReorder) return false;
+    const U index=0x7f004000;
+    U p[]={16,0,output,0};
+    if(c->get(c,index,p) || p[3]!=1) return false;
+    p[3]=0;
+    if(c->set(c,index,p)) return false;
+    p[3]=~0u;
+    if(c->get(c,index,p) || p[3]) ihu_log(L"[decoder] could not confirm REORDER off");
+    return true;                                         // accepted, even if we cannot read it back
+}
 struct Session {
     Component *c;
     U port[2][24], first;
     Buffer *buffers[2][32];
+    bool changedReorder;
     U decode(U w,U h) {
         phase.put(2);
         U info[4]={16,0,0,0};
@@ -190,6 +205,7 @@ struct Session {
         c->set(c,0x04000001,format);
         U unit[]={16,0,first,0};
         if(!c->get(c,0x7f005000,unit)) { unit[3]=0; c->set(c,0x7f005000,unit); }
+        changedReorder=disableReorder(c,first+1);
         for(auto &p:port) {
             if((err=c->get(c,0x02000001,p))) return err;
             if(!p[4] || p[4]>32 || !p[6] || p[6]>16777216/p[4]) return 104;
@@ -238,6 +254,10 @@ static U attempt() {
     code=open(&s.c,"OMX.RENESAS.VIDEO.DECODER.H264",0,&callbacks);
     if(!code && s.c) {
         code=s.decode(motion.vw,motion.vh);
+        if(code && s.changedReorder) {
+            keepReorder=true;
+            ihu_log(L"[decoder] leaving REORDER at its default on retry");
+        }
         if(source.clearImages) { motion.drain(); source.clearImages(); } // before OMX frees the buffers
         if(!s.close() || release(s.c)) return 114;
     } else if(!code) code=115;
