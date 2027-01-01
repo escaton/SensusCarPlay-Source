@@ -121,16 +121,17 @@ static bool start() {
 }
 /* ---- the object that gets Qt's signals ---- */
 
-// Qt 5.1 metadata: last two slots take an int and no arguments respectively.
-#define NAMES "TileShell\0onWill\0\0onDid\0onFrame\0onFull\0onProbe\0onDraw"
-#define ENTRY(i, at, n) { -1, n, 0, 8 * 16 - i * 16 + at }
-static const struct { QByteArrayData d[8]; char s[sizeof NAMES]; } tile_strings = {
-  { ENTRY(0,0,9), ENTRY(1,10,6), ENTRY(2,17,0), ENTRY(3,18,5), ENTRY(4,24,7), ENTRY(5,32,6), ENTRY(6,39,7), ENTRY(7,47,6) }, NAMES };
+// Qt 5.1 metadata: fresh() is the signal, only onProbe takes an argument.
+#define NAMES "TileShell\0onWill\0\0onDid\0onFrame\0onFull\0onProbe\0onDraw\0fresh\0onFresh"
+#define ENTRY(i, at, n) { -1, n, 0, 10 * 16 - i * 16 + at }
+static const struct { QByteArrayData d[10]; char s[sizeof NAMES]; } tile_strings = {
+  { ENTRY(0,0,9), ENTRY(1,10,6), ENTRY(2,17,0), ENTRY(3,18,5), ENTRY(4,24,7), ENTRY(5,32,6),
+    ENTRY(6,39,7), ENTRY(7,47,6), ENTRY(8,54,5), ENTRY(9,60,7) }, NAMES };
 static const unsigned tile_data[] = {
-  7,0,0,0,6,14,0,0,0,0,0,0,0,0,
-  1,0,44,2,0x0a, 3,0,45,2,0x0a, 4,0,46,2,0x0a, 5,0,47,2,0x0a,
-  6,1,48,2,0x0a, 7,0,51,2,0x0a,
-  43,43,43,43,43,2,2,43,0 };
+  7,0,0,0,8,14,0,0,0,0,0,0,0,1,
+  8,0,54,2,0x06, 1,0,55,2,0x0a, 3,0,56,2,0x0a, 4,0,57,2,0x0a,
+  5,0,58,2,0x0a, 6,1,59,2,0x0a, 7,0,62,2,0x0a, 9,0,63,2,0x0a,
+  43,43,43,43,43,43,2,2,43,43,0 };
 static void tile_metacall(QObject *o, QMetaObject::Call c, int id, void **a);
 extern const QMetaObject *const object_meta __asm__("__imp_?staticMetaObject@QObject@@2UQMetaObject@@B");
 static QMetaObject tile_meta = { 0, &tile_strings, tile_data, tile_metacall, 0, 0 };
@@ -144,7 +145,7 @@ public:
   int qt_metacall(QMetaObject::Call c, int id, void **a) override
   {
     id = QObject::qt_metacall(c, id, a);
-    if (id >= 0 && c == QMetaObject::InvokeMetaMethod) { if (id < 6) tile_metacall(this, c, id, a); id -= 6; }
+    if (id >= 0 && c == QMetaObject::InvokeMetaMethod) { if (id < 8) tile_metacall(this, c, id, a); id -= 8; }
     return id;
   }
 
@@ -244,6 +245,12 @@ public:
     set("tileVideo",tile);
   }
   bool settings=false, settingsPending=false;
+  void onFresh() {
+    // Clear first so a picture arriving during this check can wake us again.
+    hw::motion.queued.take();
+    if(shown && watching.get() && hw::motion.takes.get() && hw::motion.ready.get()==hw::Motion::Fresh)
+      view->as<QQuickWindow>()->update();
+  }
   void watch() {
     const unsigned confirmed=currentArea();
     const bool animate=(confirmed==shared::Whole || confirmed==shared::Tile) && (shared::tag()&3);
@@ -513,12 +520,14 @@ static void tile_metacall(QObject *o, QMetaObject::Call c, int id, void **a)
   TileShell *t = static_cast<TileShell *>(o);
   if (c != QMetaObject::InvokeMetaMethod) return;
   switch (id) {
-    case 0: t->onWill(); break;
-    case 1: t->onDid(); break;
-    case 2: t->onFrame(); break;
-    case 3: t->onFull(); break;
-    case 4: t->onProbe(*(int*)a[1]); break;
-    case 5: if(const unsigned e=hw::paint(watching.get()!=0)) if(!hw::broken.get()) { hw::broken.put(e); ihu_log(L"[host] the picture cannot be drawn: %u",e); } break;
+    case 0: QMetaObject::activate(o,&tile_meta,0,0); break;
+    case 1: t->onWill(); break;
+    case 2: t->onDid(); break;
+    case 3: t->onFrame(); break;
+    case 4: t->onFull(); break;
+    case 5: t->onProbe(*(int*)a[1]); break;
+    case 6: if(const unsigned e=hw::paint(watching.get()!=0)) if(!hw::broken.get()) { hw::broken.put(e); ihu_log(L"[host] the picture cannot be drawn: %u",e); } break;
+    case 7: t->onFresh(); break;
   }
 }
 
@@ -611,6 +620,11 @@ extern "C" int ihu_main(void)
   // Before the pictures are swapped, on the thread that draws.
   QObject::connect(reinterpret_cast<QObject*>(view),"2afterRendering()",shell,"1onDraw()",Qt::DirectConnection);
   if (!hmi) { live::finish(); return 2; }
+  // Install before begin() starts the decoder. Only the GUI thread calls update().
+  static TileShell *target=shell;
+  if(QObject::connect(shell,"2fresh()",shell,"1onFresh()",Qt::QueuedConnection).d)
+    hw::motion.notify=[] { QMetaObject::activate(target,&tile_meta,0,0); };
+  else ihu_log(L"[host] no picture signal, keeping timer updates");
   shell->begin();
   ihu_log(L"[host] running");
   return QGuiApplication::exec();

@@ -50,6 +50,14 @@ struct Motion {
     bool claim(U from,U to) {
         return __atomic_compare_exchange_n(&ready.value,&from,to,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
     }
+    // Only the centre screen installs a callback. One queued update covers
+    // all pictures published before the window thread gets to it.
+    void (*notify)();
+    Counter queued;
+    void fresh() {
+        ready.put(Fresh);
+        if(notify && !__atomic_exchange_n(&queued.value,1u,__ATOMIC_ACQ_REL)) notify();
+    }
     void drain() {
         while(ready.get() && !claim(Fresh,Empty) && !claim(Retained,Empty)) Sleep(1);
     }
@@ -71,7 +79,7 @@ struct Motion {
             pack();
             frame={};
         }
-        ready.put(Fresh);
+        fresh();
         return true;
     }
 };
@@ -134,7 +142,7 @@ static U play(Component *c,U port[][24]) {
             if(retained && motion.outputTag && motion.outputTag!=tag) {
                 motion.pack();
                 motion.frame={};
-                motion.ready.put(Motion::Fresh);
+                motion.fresh();
             }
             if((err=give(c,lent))) return err;
             lent=0;

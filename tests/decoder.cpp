@@ -212,7 +212,10 @@ int main() {
     alignas(16) static Byte data[16+768*864*3/2];
     memset(data,0xEE,sizeof data);
     Buffer b={}; b.data=data; b.capacity=sizeof data; b.offset=16; b.length=b.capacity-b.offset;
+    static int wakes;
+    motion.notify=[] { assert(motion.ready.get()==Motion::Fresh); ++wakes; };
     assert(motion.publish(&b,768,864,true));
+    assert(wakes==1 && motion.queued.get());
     assert(motion.frame.y==data+16 && motion.frame.uv==data+16+768*864);
     Byte sample[32*8*4]; memset(sample,0xEE,sizeof sample);
     assert(native::compare(motion.frame,748,856,sample)==0);
@@ -226,8 +229,14 @@ int main() {
     b.length=768*(864+856/2); b.capacity=b.length+b.offset;
     assert(motion.publish(&b,768,864,true) && !motion.frame.y); // no padding for a full pixmap
     motion.drain();
+    assert(wakes==1 && motion.queued.take()); // second picture beat the queued slot
+    assert(motion.publish(&b,768,864,true) && wakes==2);
+    motion.drain();
+    motion.queued.take();
     --b.length;
     assert(!motion.publish(&b,768,864,true) && !motion.ready.get());
+    assert(wakes==2 && !motion.queued.get());
+    motion.notify=nullptr;
     source={s_over,s_pause,s_peek,s_pop,s_want,native::clear}; motion.takes.put(1);
     std::thread e(engine),s(screen),d([]{ run(0); });
     put(9,40); for(int i=0;i<200 && !wants;i++) Sleep(1); Sleep(30); assert(wants && !opened);            // no beginning: left out, a whole picture asked for
